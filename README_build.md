@@ -25,7 +25,7 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `explosion` | Explosion or enemy blowing up within 25 m, crash in the intro | 500 ms | 1.0 - 0.3 by distance, angle |
 | `hallucination` | Jumping into or out of a hallucination | 1000 - 2000 ms | |
 | `glitch` | **Repeats** while the picture glitches | 300 - 500 ms | |
-| `apparition` | The shadow cosmonaut appears | any | |
+| `apparition` | The shadow cosmonaut appears or moves | any | |
 | `oneiricdoor` | A door opens inside a hallucination | any | |
 | `visiongun` | The gun forms in the vault hallucination | any | |
 | `teleport` | Teleporter in the quantum lab | any | |
@@ -38,7 +38,9 @@ Repeating patterns start again when they are over and are stopped at the end, so
 The mod has no hooks. Nearly everything in this game is C++ code that calls itself directly, so hooks would not notice it. The mod reads the game's objects about 40 to 60 times per second instead.
 
 - **Sounds:** the game creates an `AudioComponent` for most of its sounds. The mod looks for new ones in the world settings, the player and both controllers. The name of the sound says what happened (`Jetpack_loop`, `reading_ray_loop`, `oniric_teleport`, ...). The hand is the controller that owns the sound, or the one within 45 cm of it.
-- **Tools and gun:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animations, `Recoiling` of the gun animation.
+- **Tools:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animation for the scanner hand. For the gun hand, whether gun and claws are visible and `Retracted` of the gun animation.
+- **Shots:** `Recoiling` of the gun animation, the sound, or a `GunProjectileBP_C` that starts to move close to the gun, whichever comes first.
+- **Grabbing:** `GrabbedComponent` of the physics handles of both controllers.
 - **Lock-on:** the `ForceHighlight` light of the controllers.
 - **Rumble:** the running rumble effects in the player controller.
 - **Health:** only `MaxLife` has a name. The current health is searched among the unnamed values of the same object: the one that starts at the maximum and drops when hit. The log says where it was found.
@@ -62,6 +64,8 @@ Open `RedMatter2_bhaptics.sln` in Visual Studio and build the `Deploy|x64` confi
 The DLLs in `lib` are ready to use and are not built by this.
 
 ## Debugging
+
+Names read from memory need care: UE4SS adds `_0` to a name that is made from its index, and Unreal keeps the number of names like `Pistol_shot_3` separately. `NameText()` takes care of both.
 
 With `DEBUG = true`, effects, sounds, new actors, rumble effects and changed states are written to `Win64\UE4SS.log`. Set it to `false` for a release, and keep `MOD_VERSION` in line with the release tag.
 

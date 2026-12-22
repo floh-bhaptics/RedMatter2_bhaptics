@@ -10,7 +10,7 @@
 local APP_ID  = "6b298483e496b30e885c749b"
 local API_KEY = "NWaZQOgKaPVtn7Xq93ET"
 
-local MOD_VERSION = "0.1.0"  -- keep in sync with the release tag (v0.1.0)
+local MOD_VERSION = "0.1.1"  -- keep in sync with the release tag (v0.1.1)
 local MOD_TAG     = "[RedMatter2_bhaptics] "
 local DEBUG       = true     -- true: log effects, sounds and state changes. Set to false for a release!
 
@@ -29,7 +29,8 @@ local LOOP_GRACE_MS   = 120     -- a repeated effect stops this long after its r
 local LOW_HEALTH      = 0.35    -- heartbeat below this share of the maximum health
 local MIN_DAMAGE      = 0.01    -- smaller losses are ignored (share of the maximum)
 local HIT_PAUSE_MS    = 150     -- at most one impact in this time
-local RECOIL_PAUSE_MS = 90      -- the same shot is noticed in two ways
+local RECOIL_PAUSE_MS = 110     -- the same shot is noticed in several ways
+local SHOT_RANGE      = 400     -- an own projectile that starts this close to the gun was just fired, in cm
 local THREAT_RANGE    = 300     -- an enemy projectile this close may be the one that hits, in cm
 local THREAT_MS       = 400     -- ... for this long
 local FAST_FALL       = 700     -- landing at this speed has full intensity, in cm/s
@@ -191,10 +192,11 @@ end
 
 local OBJECT_HEADER       = 0x28    -- UObject: class at 0x10, name at 0x18
 local ACTOR_ROOT          = 0x130   -- AActor.RootComponent
-local ACTOR_COMPONENTS    = 0x190   -- * AActor.OwnedComponents
+local ACTOR_COMPONENTS    = 0x1A0   -- * AActor.OwnedComponents
 local LEVEL_ACTORS        = 0x98    -- * ULevel.Actors
 local CONTROLLER_HAPTICS  = 0x3B0   -- * APlayerController.ActiveHapticEffect_Left, _Right
 local COMPONENT_LOCATION  = 0x11C   -- USceneComponent.RelativeLocation
+local HANDLE_GRABBED      = 0xB0    -- UPhysicsHandleComponent.GrabbedComponent
 local LIFE_FROM, LIFE_TO  = 0xE4, 0x178     -- * UPlayerDamageComponent: values without a name
 
 -- The part of an audio component that is needed, and where things are in it
@@ -224,14 +226,18 @@ local function ReadArray(address, limit)
     return data, count
 end
 
-local nameCache = {}        -- number of a name -> text
-local function NameText(index)
+-- Unreal splits "Pistol_shot_3" into a text and the number 4, which is one more than what
+-- you see; 0 means that there is no number. UE4SS always adds "_0" to a name that is made
+-- from its index alone, so that has to go.
+local nameCache = {}        -- index of a name -> text without the number
+local function NameText(index, number)
     local text = nameCache[index]
     if text == nil then
         local ran, value = pcall(function() return FName(index):ToString() end)
-        text = ran and type(value) == "string" and value or "?"
+        text = ran and type(value) == "string" and value:gsub("_0$", "") or "?"
         nameCache[index] = text
     end
+    if number ~= nil and number > 0 then return text .. "_" .. (number - 1) end
     return text
 end
 
@@ -248,8 +254,8 @@ local classNames = {}       -- address of a class -> name
 local function ClassName(class)
     local text = classNames[class]
     if text == nil then
-        local _, name = ReadObject(class)
-        text = name and NameText(name) or "?"
+        local _, name, number = ReadObject(class)
+        text = name and NameText(name, number) or "?"
         classNames[class] = text
     end
     return text
@@ -271,8 +277,8 @@ local owners            -- address of an actor -> its audio components
 local playing           -- sound name -> { any = true, L = true, R = true }, for this pass
 local actorList, actorsSeen, projectiles
 local threat            -- { dx, dy, at }: last enemy projectile close to the player
-local rumbles           -- L / R -> running rumble effect
-local tools, highlight, recoiling, glitchSince, glitchShown, damageShown, whiteShown, dying
+local rumbles           -- offset -> running rumble effect
+local tools, highlight, recoiling, held, shot, glitchSince, glitchShown, damageShown, whiteShown, dying
 local place, placeAt, fallSpeed, fallAt     -- place: of the head
 local handEffectAt = { L = NONE, R = NONE }
 local wasInGame = false     -- the last player was the one of the story
@@ -283,7 +289,7 @@ local function ResetState()
     actorList, actorsSeen, projectiles = nil, nil, {}
     threat = nil
     rumbles = {}
-    tools, highlight, recoiling = {}, {}, {}
+    tools, highlight, recoiling, held, shot = {}, {}, {}, {}, {}
     glitchSince, glitchShown, damageShown, whiteShown, dying = nil, nil, nil, nil, nil
     place, placeAt, fallSpeed, fallAt = nil, 0, 0, NONE
 end
@@ -419,7 +425,7 @@ local function IsShown(component)
 end
 
 local function ToolSwitch(side, reason)
-    if Throttled("ToolSwitch" .. side, 500) then return end
+    if Throttled("ToolSwitch" .. side, 700) then return end
     Debug("Tool switched on hand %s: %s", side, reason)
     Effect("ToolSwitch_" .. side)
 end
@@ -430,20 +436,49 @@ local function Recoil(side, reason)
     Effect("Recoil_" .. side)
 end
 
+local function Watch(side, name, value)
+    if value == nil then return end
+    if tools[name] ~= nil and tools[name] ~= value then
+        Debug("Hand %s: %s = %s", side, name, tostring(value))
+        ToolSwitch(side, name)
+    end
+    tools[name] = value
+end
+
 local function HandTick(hand, isGun)
     if hand == nil then return end
     local side = hand.side
     local anim = Prop(Prop(hand.actor, "Mesh"), "AnimScriptInstance")
     local gunAnim = isGun and Prop(Prop(hand.actor, "Gun"), "AnimScriptInstance") or nil
 
-    -- Which tool is out
-    if anim ~= nil then
+    -- Which tool is out. The animation only tells for the hand with the scanner.
+    if anim ~= nil and not isGun then
         local tool = Value(anim, "TweezersOn") and "claws"
             or Value(anim, "ScreenOn") and "scanner"
             or Value(anim, "LanternOn") and "lamp" or "none"
-        local key = isGun and "gun" or "tool"
-        if tools[key] ~= nil and tools[key] ~= tool then ToolSwitch(side, tools[key] .. " -> " .. tool) end
-        tools[key] = tool
+        if tools.tool ~= nil and tools.tool ~= tool then ToolSwitch(side, tools.tool .. " -> " .. tool) end
+        tools.tool = tool
+    end
+    if isGun then
+        -- Gun or claws: each of these can be the first to change, ToolSwitch() ignores the rest
+        local claws = Prop(Prop(Prop(hand.actor, "Claws"), "ChildActor"), "SkeletalMesh")
+        local gun = Prop(hand.actor, "Gun")
+        Watch(side, "gun retracted", gunAnim and Value(gunAnim, "Retracted"))
+        Watch(side, "gun shown", gun and IsShown(gun))
+        Watch(side, "claws shown", claws and IsShown(claws))
+        Watch(side, "claws out", anim and Value(anim, "TweezersOn"))
+    end
+
+    -- Something is attached to the hand or let go
+    for _, name in ipairs({ "PhysicsHandle", "ControllerHandle" }) do
+        local handle = AddressOf(Prop(hand.actor, name))
+        local component = handle and ReadPointer(handle + HANDLE_GRABBED) or 0
+        local key = side .. name
+        if handle and held[key] ~= nil and held[key] ~= component then
+            Debug("Hand %s: %s %s", side, name, component ~= 0 and "grabbed something" or "let go")
+            if component ~= 0 then ControllerHaptic(side, 0.5, "grab") end
+        end
+        held[key] = handle and component or nil
     end
 
     if gunAnim ~= nil then
@@ -480,28 +515,51 @@ local function OnRumble(side, name)
     end
 end
 
+local RUMBLE_FROM, RUMBLE_SIZE = 0x350, 0x220   -- where to look, in case it's not at CONTROLLER_HAPTICS
+local rumbleSlots = { [CONTROLLER_HAPTICS] = "L", [CONTROLLER_HAPTICS + 16] = "R" }
+
+-- Asset, name and the two values of a running rumble effect, nil if there is none
+local function ReadRumble(address)
+    local data = ReadMemory(address, 0x18)
+    if data == nil then return nil end
+    -- Asset, "loop", and time and scale in an order that doesn't matter here
+    local asset, _, a, b = string.unpack("<i8i4ff", data)
+    if not IsPointer(asset) then return nil end
+    local class, name, number = ReadObject(asset)
+    if class == nil or not ClassName(class):find("^HapticFeedbackEffect") then return nil end
+    return { at = address, asset = asset, name = NameText(name, number), a = a, b = b }
+end
+
 local function RumbleTick(controller)
     local address = AddressOf(controller)
-    local bytes = address and ReadMemory(address + CONTROLLER_HAPTICS, 32)
+    local bytes = address and ReadMemory(address + RUMBLE_FROM, RUMBLE_SIZE)
     if bytes == nil then return end
-    for i, side in ipairs({ "L", "R" }) do
-        local running = string.unpack("<i8", bytes, (i - 1) * 16 + 1)
-        local data = IsPointer(running) and ReadMemory(running, 0x18)
-        local old, new = rumbles[side], nil
-        if data then
-            -- Asset, "loop", and time and scale in an order that doesn't matter here
-            local asset, _, a, b = string.unpack("<i8i4ff", data)
-            local class, name = nil, nil
-            if IsPointer(asset) then class, name = ReadObject(asset) end
-            if class and ClassName(class):find("^HapticFeedbackEffect") then
-                new = { at = running, asset = asset, a = a, b = b }
-                -- The time only goes backwards if the effect was started again
-                if old == nil or old.at ~= running or old.asset ~= asset or a < old.a or b < old.b then
-                    OnRumble(side, NameText(name))
-                end
+    local last = rumbles.bytes
+    rumbles.bytes = bytes
+
+    -- Pointers that changed: is there a rumble effect in a place we don't know?
+    if last ~= nil and last ~= bytes then
+        for at = 1, RUMBLE_SIZE - 7, 8 do
+            local offset = RUMBLE_FROM + at - 1
+            local value = string.unpack("<i8", bytes, at)
+            if not rumbleSlots[offset] and IsPointer(value) and value ~= string.unpack("<i8", last, at)
+                and ReadRumble(value) then
+                rumbleSlots[offset] = ((offset - CONTROLLER_HAPTICS) // 16) % 2 == 0 and "L" or "R"
+                Log(string.format("Rumble found at 0x%X, taken as hand %s.", offset, rumbleSlots[offset]))
             end
         end
-        rumbles[side] = new
+    end
+
+    for offset, side in pairs(rumbleSlots) do
+        local running = string.unpack("<i8", bytes, offset - RUMBLE_FROM + 1)
+        local new = IsPointer(running) and ReadRumble(running) or nil
+        local old = rumbles[offset]
+        -- The time only goes backwards if the effect was started again
+        if new and last ~= nil and (old == nil or old.at ~= new.at or old.asset ~= new.asset or new.a < old.a or new.b < old.b) then
+            if not Throttled("RumbleLog" .. side .. new.name, 1000) then Debug("Rumble %s, hand %s", new.name, side) end
+            OnRumble(side, new.name)
+        end
+        rumbles[offset] = new
     end
 end
 
@@ -626,6 +684,7 @@ local function SpawnTick(level, settings, tool)
 
     local old, seen, found = actorsSeen, {}, false
     projectiles = {}
+    local ownShots = {}
     for i = 1, count do
         local actor = string.unpack("<i8", list, i * 8 - 7)
         if actor == settings then found = true end
@@ -634,7 +693,10 @@ local function SpawnTick(level, settings, tool)
         if class then
             local className, key = ClassName(class), actor .. "/" .. name .. "/" .. number
             seen[key] = true
-            if className:find("Projectile") and not className:find("^GunProjectile") then
+            if className:find("^GunProjectile") then
+                -- The game uses the same few again and again
+                ownShots[#ownShots + 1] = { key = key, root = ReadPointer(actor + ACTOR_ROOT), new = old ~= nil and not old[key] }
+            elseif className:find("Projectile") then
                 projectiles[#projectiles + 1] = { root = ReadPointer(actor + ACTOR_ROOT) }
             end
             if old and not old[key] then
@@ -649,7 +711,35 @@ local function SpawnTick(level, settings, tool)
         return
     end
     if old == nil then Debug("%d actors, %d enemy projectiles", count, #projectiles) end
+    for _, own in ipairs(ownShots) do
+        for _, before in ipairs(shot) do
+            if before.key == own.key then own.x, own.y, own.z, own.flying = before.x, before.y, before.z, before.flying end
+        end
+    end
+    shot = ownShots
     actorList, actorsSeen = list, seen
+end
+
+-- The player's own shots: one that starts to move close to the gun was just fired
+local function OwnShotTick(gun)
+    local muzzle
+    for _, own in ipairs(shot) do
+        local bytes = own.root and ReadMemory(own.root + COMPONENT_LOCATION, 12)
+        if bytes then
+            local x, y, z = string.unpack("<fff", bytes)
+            local moved = own.new or own.x ~= nil and (own.x ~= x or own.y ~= y or own.z ~= z)
+            if moved and gun then
+                muzzle = muzzle or LocationOf(Prop(gun.actor, "Gun"))
+                local now = muzzle and Distance(muzzle, { X = x, Y = y, Z = z })
+                local before = muzzle and own.x and Distance(muzzle, { X = own.x, Y = own.y, Z = own.z })
+                -- In flight they only get further away
+                if now and now < SHOT_RANGE and (own.new or not own.flying or now < before - 50) then
+                    Recoil(gun.side, "projectile")
+                end
+            end
+            own.x, own.y, own.z, own.flying, own.new = x, y, z, moved, false
+        end
+    end
 end
 
 local function ProjectileTick()
@@ -720,11 +810,11 @@ local function OnSoundStart(player, gun, tool, sound)
         EffectOnce("HeartBeat")
     elseif name == "explosion" or name == "droidexplosion" or name == "accidente_final" then
         OnExplosion(player, sound)
-    elseif name == "oniric_teleport" then
+    elseif name:find("^oniric_?teleport") then
         if not Throttled("Hallucination", 1000) then Effect("Hallucination") end
     elseif name == "glitch" then
         EffectOnce("Glitch")
-    elseif name == "shadow_cosmonaut" then
+    elseif name:find("^shadow_cosmonaut") or name == "h_shadowcosmo" then
         EffectOnce("Apparition")
     elseif name == "oneiric_door_open" then
         if not Throttled("OneiricDoor", 1000) then Effect("OneiricDoor") end
@@ -762,7 +852,7 @@ local function FindOwnedComponents(hand)
     if known == nil then return end
     local first = ACTOR_COMPONENTS
     for step = 0, 32 do
-        -- 0x190 first, then everything around it
+        -- The usual place first, then everything around it
         ACTOR_COMPONENTS = step == 0 and first or 0x128 + step * 8
         for _, component in ipairs(ReadComponents(hand.address) or {}) do
             if component == known then
@@ -777,14 +867,15 @@ local function FindOwnedComponents(hand)
     Log("WARNING: The components of the controllers were not recognized, so effects by sound won't work.")
 end
 
-local soundNames = {}       -- address and name number -> name for this mod
+local soundNames = {}       -- name in the game -> name for this mod
 local function SoundName(sound)
-    local _, name = ReadObject(sound)
+    local _, name, number = ReadObject(sound)
     if name == nil then return nil end
-    if soundNames[name] == nil then
-        soundNames[name] = NameText(name):lower():gsub("_cue%d*$", "")
+    local text = NameText(name, number)
+    if soundNames[text] == nil then
+        soundNames[text] = text:lower():gsub("_cue_?%d*$", "")
     end
-    return soundNames[name]
+    return soundNames[text]
 end
 
 local function ReadLocation(bytes, position)
@@ -792,6 +883,8 @@ local function ReadLocation(bytes, position)
     if x ~= x or y ~= y or z ~= z or (x == 0 and y == 0 and z == 0) then return nil end
     return { X = x, Y = y, Z = z }
 end
+
+local soundCount = 0        -- for the log
 
 -- Reads all sounds of an actor. hand is nil if it isn't a controller.
 local function SoundOwnerTick(player, gun, tool, label, address, hand)
@@ -816,6 +909,11 @@ local function SoundOwnerTick(player, gun, tool, label, address, hand)
             end
         end
         owner.audio = audio
+        if first then
+            local count = 0
+            for _ in pairs(audio) do count = count + 1 end
+            Debug("Sounds of %s: %d components, %d of them audio", label, #list, count)
+        end
     end
 
     for _, entry in pairs(owner.audio) do
@@ -833,6 +931,7 @@ local function SoundOwnerTick(player, gun, tool, label, address, hand)
             state.any = true
             if hand then state[hand.side] = true end
         end
+        if started then soundCount = soundCount + 1 end
         if started and entry.name and not first then
             local parent = string.unpack("<i8", data, AUDIO_PARENT)
             local location
@@ -1004,6 +1103,7 @@ local function PlayerTick(player, controller)
     Part("Gun hand",  HandTick, gun, true)
     Part("Tool hand", HandTick, tool, false)
     if level then Part("Spawn", SpawnTick, level, settings, tool) end
+    Part("Shots",     OwnShotTick, gun)
     Part("Sounds",    SoundTick, player, gun, tool, settings)
     Part("Rumble",    RumbleTick, controller)
     if not Throttled("Projectiles", PROJECTILE_MS) then Part("Projectiles", ProjectileTick) end
@@ -1029,8 +1129,9 @@ local function Tick()
     passes, busyMs = passes + 1, busyMs + NowMs() - start
     slowestMs = math.max(slowestMs, NowMs() - start)
     if DEBUG and start - statsAt > 30000 then
-        Debug("Timing: %.1f passes per second, %.2f ms each, slowest %.1f ms, %d in a wrong thread",
-            passes * 1000 / (start - statsAt), busyMs / passes, slowestMs, wrongThread)
+        Debug("Timing: %.1f passes per second, %.2f ms each, slowest %.1f ms, %d in a wrong thread, %d sounds",
+            passes * 1000 / (start - statsAt), busyMs / passes, slowestMs, wrongThread, soundCount)
+        soundCount = 0
         passes, busyMs, statsAt, slowestMs, wrongThread = 0, 0, start, 0, 0
     end
 end
