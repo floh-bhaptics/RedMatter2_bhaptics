@@ -10,7 +10,7 @@
 local APP_ID  = "6b298483e496b30e885c749b"
 local API_KEY = "NWaZQOgKaPVtn7Xq93ET"
 
-local MOD_VERSION = "0.1.3"  -- keep in sync with the release tag (v0.1.3)
+local MOD_VERSION = "0.1.5"  -- keep in sync with the release tag (v0.1.5)
 local MOD_TAG     = "[RedMatter2_bhaptics] "
 local DEBUG       = true     -- true: log effects, sounds and state changes. Set to false for a release!
 
@@ -41,8 +41,7 @@ local HAND_RANGE      = 45      -- a sound this close to a hand comes from what 
 local RUMBLE_GAP_MS   = 60      -- between two controllerhaptic effects on the same hand
 local RUMBLE_QUIET_MS = 150     -- no controllerhaptic so soon after another effect on that hand
 local PLUG_OUT        = 14      -- the hacking plug is out of its socket beyond this distance, in cm
-local HACK_PULSE_MS   = 500     -- hacking goes on for this long after a rumble pulse
-local HACK_GUESS_MS   = 3000    -- ... and after connecting if there are no pulses at all
+local DROID_EXPLOSION = 0.5     -- droids blow up so often that it is weaker than other explosions
 local GLITCH_MAX_MS   = 10000   -- a glitch that lasts longer is not a glitch
 
 -- ─── Logging ──────────────────────────────────────────────────────────────────
@@ -282,7 +281,7 @@ local actorList, actorsSeen, projectiles
 local threat            -- { dx, dy, at }: last enemy projectile close to the player
 local rumbles           -- list of running rumble effects
 local plugOutAt           -- since when the plug seems to be out
-local plug, plugAt, pulseAt, pulsesSeen     -- hacking plug: "socket", "out" or "port", and since when
+local plug              -- hacking plug: "socket", "out" or "port"
 local tools, highlight, beams, recoiling, held, shot, glitchSince, glitchShown, damageShown, whiteShown, dying
 local place, placeAt, fallSpeed, fallAt     -- place: of the head
 local handEffectAt = { L = NONE, R = NONE }
@@ -294,7 +293,7 @@ local function ResetState()
     actorList, actorsSeen, projectiles = nil, nil, {}
     threat = nil
     rumbles = nil
-    plug, plugAt, pulseAt, plugOutAt = nil, NONE, NONE, nil
+    plug, plugOutAt = nil, nil
     tools, highlight, beams, recoiling, held, shot = {}, {}, {}, {}, {}, {}
     glitchSince, glitchShown, damageShown, whiteShown, dying = nil, nil, nil, nil, nil
     place, placeAt, fallSpeed, fallAt = nil, 0, 0, NONE
@@ -332,13 +331,17 @@ end
 -- over and is stopped at the end, so it can have any length.
 local loops = {}            -- event name -> { on = last time it was wanted, at = last start }
 
+local function StopEffect(eventName)
+    if LOG_ONLY then return end
+    local ran, err = pcall(bhaptics.stop_by_event_id, eventName:lower())
+    if not ran then LogOnce("Could not stop '" .. eventName:lower() .. "': " .. tostring(err)) end
+end
+
 local function StopLoop(eventName)
     if loops[eventName] == nil then return end
     loops[eventName] = nil
     Debug("Stop %s", eventName)
-    if LOG_ONLY then return end
-    local ran, err = pcall(bhaptics.stop_by_event_id, eventName:lower())
-    if not ran then LogOnce("Could not stop '" .. eventName:lower() .. "': " .. tostring(err)) end
+    StopEffect(eventName)
 end
 
 local function StopAllLoops()
@@ -352,7 +355,12 @@ local function Loop(eventName, wanted, intensity)
             loop = { on = now, at = now }
             loops[eventName] = loop
             Effect(eventName, intensity)
-        elseif now - loop.at > 100 and not IsRunning(eventName) and not LOG_ONLY then
+        elseif IsRunning(eventName) then
+            loop.seen = true
+        elseif now - loop.at > 100 and not LOG_ONLY then
+            if not loop.seen then
+                LogOnce("'" .. eventName:lower() .. "' was sent but isn't playing. Is it in the developer portal, with this exact name?")
+            end
             -- Not through Effect(): one line in the log per loop is enough
             loop.at = now
             bhaptics.play_param(eventName:lower(), 0, intensity or 1.0, 1.0, 0.0, 0.0)
@@ -497,8 +505,10 @@ local function HandTick(hand, isGun)
     local beam = Prop(hand.actor, "ForcePowerMesh")
     if beam ~= nil then
         local on = IsShown(beam)
-        if beams[side] ~= nil and beams[side] ~= on then Debug("Hand %s: beam %s", side, on and "on" or "off") end
-        beams[side] = on
+        -- The beam is there as long as the claws pull. Only counts if it was off before
+        if not on then beams[side] = "off"
+        elseif beams[side] == "off" then beams[side] = "on" end
+        Loop("ForcePull_" .. side, beams[side] == "on")
     end
 end
 
@@ -513,9 +523,7 @@ local RUMBLE = {            -- intensity by name of the rumble effect
 }
 
 local function OnRumble(tool, name)
-    if plug == "port" then
-        pulseAt, pulsesSeen = NowMs(), true
-    elseif tool and RUMBLE[name] then
+    if tool and RUMBLE[name] then
         ControllerHaptic(tool.side, RUMBLE[name], "rumble " .. name)
     end
 end
@@ -561,6 +569,12 @@ local function PlugRetract(tool, reason)
     Effect("HackRetract_" .. tool.side)
 end
 
+local function PlugPull(tool, reason)
+    if tool == nil or Throttled("HackPull", 2500) then return end
+    Debug("Plug pulled out: %s", reason)
+    Effect("HackPull_" .. tool.side)
+end
+
 -- The plug itself, a separate actor
 local function PlugOf(tool)
     return tool and Prop(Prop(tool.actor, "HackSocketConnector"), "ChildActor")
@@ -594,20 +608,17 @@ local function PlugTick(tool)
             Debug("Plug: %s -> %s (%.0f cm, linked to %s)", tostring(plug), tostring(new), distance,
                 class and ClassName(class) or "nothing")
             if plug ~= nil then
-                if new == "port" then Effect("HackConnect_" .. tool.side)
+                if plug == "port" then StopEffect("Hacking_" .. tool.side) end
+                if new == "port" then
+                    -- Nothing tells how long the hacking takes, so this plays once
+                    Effect("HackConnect_" .. tool.side)
+                    Effect("Hacking_" .. tool.side)
                 elseif new == "socket" then PlugRetract(tool, "back in place")
-                elseif plug == "socket" then Effect("HackPull_" .. tool.side) end
+                elseif plug == "socket" then PlugPull(tool, "out of place") end
             end
-            plug, plugAt = new, now
-            pulseAt = NONE
+            plug = new
         end
     end
-
-    -- The game rumbles in short pulses while it hacks. Should they never show up, the
-    -- first moments after connecting have to do.
-    local hacking = plug == "port"
-        and (now - pulseAt < HACK_PULSE_MS or not pulsesSeen and now - plugAt < HACK_GUESS_MS)
-    Loop("Hacking_" .. tool.side, hacking)
 end
 
 -- ─── Health ───────────────────────────────────────────────────────────────────
@@ -835,12 +846,13 @@ local function OnExplosion(player, sound)
     Debug("Explosion, %.0f cm away", distance)
     if distance > EXPLOSION_FAR then return end
     local far = Clamp((distance - EXPLOSION_NEAR) / (EXPLOSION_FAR - EXPLOSION_NEAR), 0, 1)
-    Effect("Explosion", 1.0 - 0.7 * far, angle)
+    local strength = sound.name == "droidexplosion" and DROID_EXPLOSION or 1.0
+    Effect("Explosion", (1.0 - 0.7 * far) * strength, angle)
 end
 
 local function OnSoundStart(player, gun, tool, sound)
     local name = sound.name
-    if name:find("^jetpack_start") or name == "jump" then
+    if name == "jetpackaction00" or name:find("^jetpack_start") or name == "jump" then
         if not Throttled("JetStart", 300) then Effect("JetStart") end
     elseif name == "jetpack_land" or name:find("^land_?generic") or name:find("^land_?metal") then
         OnLand(name)
@@ -849,6 +861,11 @@ local function OnSoundStart(player, gun, tool, sound)
         if side then ToolSwitch(side, name) end
     elseif name:find("^pistol_?shot") then
         if gun and sound.side ~= (tool and tool.side) then Recoil(gun.side, name) end
+    elseif name == "battery_fail" then
+        -- Too many shots, the gun has to cool down. Repeats if the trigger is pulled again
+        if gun and sound.side ~= (tool and tool.side) and not Throttled("GunOverheat", 500) then
+            Effect("GunOverheat_" .. gun.side)
+        end
     elseif name:find("^flare_init") then
         FlareShot(tool)
     elseif name == "ondeath" then
@@ -860,6 +877,9 @@ local function OnSoundStart(player, gun, tool, sound)
     elseif name:find("^explosion_end") then
         -- The building shakes. In the finale, these follow each other closely.
         EffectOnce("Rumble")
+    elseif name == "conector_out" then
+        -- Comes about a second before the plug is far enough away
+        PlugPull(tool, name)
     elseif name == "cableretraction" then
         PlugRetract(tool, name)
     elseif name:find("^oniric_?teleport") then
@@ -1033,14 +1053,6 @@ local function IsPlaying(name)
     return playing[name] ~= nil
 end
 
--- Is the sound playing for this hand? If no hand owns it, "fallback" decides
-local function IsPlayingFor(name, side, fallback)
-    local state = playing[name]
-    if state == nil then return false end
-    if state.L or state.R then return state[side] == true end
-    return fallback
-end
-
 local function GlitchTick(player)
     local shown = false
     for _, name in ipairs({ "OniricGlitch", "OniricGlitchOuter" }) do
@@ -1064,11 +1076,6 @@ local function LoopTick(gun, tool)
     Loop("JetBoost", boost)
     Loop("JetBrake", not boost and (IsPlaying("jetpack_brake_loop") or IsPlaying("jetpackbrake") or IsPlaying("planeo")))
     if tool then Loop("Scan_" .. tool.side, IsPlaying("reading_ray_loop")) end
-    for _, hand in pairs({ gun, tool }) do
-        -- Without an owner, it is the hand whose beam can be seen
-        local beam = Prop(hand.actor, "ForcePowerMesh")
-        Loop("ForcePull_" .. hand.side, IsPlayingFor("force_power_loop", hand.side, beam ~= nil and IsShown(beam)))
-    end
 end
 
 -- ─── Main loop ────────────────────────────────────────────────────────────────

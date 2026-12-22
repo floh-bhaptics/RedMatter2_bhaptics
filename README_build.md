@@ -12,6 +12,7 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `impact` | Player loses health | 200 - 400 ms | 0.4 - 1.0 by damage, angle of the projectile if known |
 | `death` | Player dies | any | |
 | `recoil_l/r` | Gun fired | 100 - 150 ms | |
+| `gunoverheat_l/r` | The gun is too hot to fire | 300 - 500 ms | |
 | `toolswitch_l/r` | Another tool or the claws on that hand | 200 - 300 ms | |
 | `scan_l/r` | **Repeats** while the scanner reads something | 500 ms | |
 | `flareshoot_l/r` | Light pill shot | 200 ms | |
@@ -19,14 +20,14 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `forcepull_l/r` | **Repeats** while pulling from a distance | 500 ms | |
 | `hackpull_l/r` | Hacking plug pulled out | 200 ms | |
 | `hackconnect_l/r` | Hacking plug connected to a terminal | 200 ms | |
-| `hacking_l/r` | **Repeats** while hacking | 300 - 500 ms | |
+| `hacking_l/r` | Once after connecting, stopped if the plug is pulled | any, 2000 - 4000 ms fit well | |
 | `hackretract_l/r` | Cable pulls the plug back | 300 - 500 ms | |
 | `controllerhaptic_l/r` | A notification on the screen, or the hand does something that makes a sound (grabbing, buttons, levers, plugs, bumping into things) | 50 - 100 ms | 0.1 - 1.0 |
 | `jetstart` | Jump or start of the jetpack | 200 - 300 ms | |
 | `jetboost` | **Repeats** while the jetpack boosts | 1000 ms | |
 | `jetbrake` | **Repeats** while braking or gliding, weaker than the boost | 1000 ms | |
 | `land` | Landing | 200 - 300 ms | 0.4 - 1.0 by speed |
-| `explosion` | Explosion or enemy blowing up within 25 m, crash in the intro | 500 ms | 1.0 - 0.3 by distance, angle |
+| `explosion` | Explosion or enemy blowing up within 25 m, crash in the intro | 500 ms | 1.0 - 0.3 by distance, half of that for droids, angle |
 | `hallucination` | Jumping into or out of a hallucination | 1000 - 2000 ms | |
 | `rumble` | The building shakes near the end | 1000 - 2000 ms | |
 | `glitch` | **Repeats** while the picture glitches | 300 - 500 ms | |
@@ -47,9 +48,9 @@ The mod has no hooks. Nearly everything in this game is C++ code that calls itse
 - **Tools:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animation for the scanner hand. For the gun hand, `Retracted` of the gun animation. Don't use the visibility of the claws, they flicker while shooting.
 - **Shots:** `Recoiling` of the gun animation, the sound, or a `GunProjectileBP_C` that starts to move close to the gun, whichever comes first.
 - **Grabbing:** `GrabbedComponent` of the physics handles of both controllers.
-- **Lock-on:** the `ForceHighlight` light of the controllers.
+- **Lock-on and pulling:** the light `ForceHighlight` and the beam `ForcePowerMesh` of the controllers.
 - **Rumble:** the list of active force feedback effects in the player controller. It has no information about the hand, and most rumble of the game isn't in it.
-- **Hacking:** `GetConnectedLinkage()` of the plug tells if it is connected to a `HackPortLinkageCmp`, and its distance to `HackingToolSocket` if it was pulled out. While connected, rumble pulses mean that it is hacking. If there never are any, the effect plays for 3 seconds after connecting.
+- **Hacking:** `GetConnectedLinkage()` of the plug tells if it is connected to a `HackPortLinkageCmp`, and its distance to `HackingToolSocket` if it was pulled out. Pulling it out is noticed by the sound `conector_out`, which comes earlier. Nothing was found that tells how long the hacking takes.
 - **Building shaking:** the sounds `Explosion_end_1` to `3`.
 - **Health:** only `MaxLife` has a name. The current health is searched among the unnamed values of the same object: the one that starts at the maximum and drops when hit. The log says where it was found.
 - **Direction of hits:** the last enemy projectile within 3 m of the head.
