@@ -13,6 +13,6 @@ This is for the PC version on Steam.
 - **Damage:** hits with direction, explosions, death
 - **Health:** heartbeat at low health
 - **Tools:** switching tools, scanning, shooting light pills, recoil and overheating of the gun, hacking
-- **Claws:** locking on to and pulling objects from a distance
+- **Claws:** locking on to objects from a distance
 - **Hands:** grabbing, buttons, levers, plugs and everything else that rumbles the controllers
 - **Hallucinations:** jumping in and out, glitches and a few special moments of the story

@@ -17,7 +17,6 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `scan_l/r` | **Repeats** while the scanner reads something | 500 ms | |
 | `flareshoot_l/r` | Light pill shot | 200 ms | |
 | `forcelock_l/r` | The claws found something to pull | 100 - 150 ms | |
-| `forcepull_l/r` | **Repeats** while pulling from a distance | 500 ms | |
 | `hackpull_l/r` | Hacking plug pulled out | 200 ms | |
 | `hackconnect_l/r` | Hacking plug connected to a terminal | 200 ms | |
 | `hacking_l/r` | Once after connecting, stopped if the plug is pulled | any, 2000 - 4000 ms fit well | |
@@ -48,7 +47,7 @@ The mod has no hooks. Nearly everything in this game is C++ code that calls itse
 - **Tools:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animation for the scanner hand. For the gun hand, `Retracted` of the gun animation. Don't use the visibility of the claws, they flicker while shooting.
 - **Shots:** `Recoiling` of the gun animation, the sound, or a `GunProjectileBP_C` that starts to move close to the gun, whichever comes first.
 - **Grabbing:** `GrabbedComponent` of the physics handles of both controllers.
-- **Lock-on and pulling:** the light `ForceHighlight` and the beam `ForcePowerMesh` of the controllers.
+- **Lock-on:** the light `ForceHighlight` of the controllers. There is no effect for pulling, because nothing was found that tells when it happens; the beam `ForcePowerMesh` is there as soon as the claws are locked on.
 - **Rumble:** the list of active force feedback effects in the player controller. It has no information about the hand, and most rumble of the game isn't in it.
 - **Hacking:** `GetConnectedLinkage()` of the plug tells if it is connected to a `HackPortLinkageCmp`, and its distance to `HackingToolSocket` if it was pulled out. Pulling it out is noticed by the sound `conector_out`, which comes earlier. Nothing was found that tells how long the hacking takes.
 - **Building shaking:** the sounds `Explosion_end_1` to `3`.
@@ -76,7 +75,7 @@ The DLLs in `lib` are ready to use and are not built by this.
 
 Names read from memory need care: UE4SS adds `_0` to a name that is made from its index, and Unreal keeps the number of names like `Pistol_shot_3` separately. `NameText()` takes care of both.
 
-With `DEBUG = true`, effects, sounds, new actors, rumble effects and changed states are written to `Win64\UE4SS.log`. Set it to `false` for a release, and keep `MOD_VERSION` in line with the release tag.
+With `DEBUG = true`, effects, sounds, new actors, rumble effects and changed states are written to `Win64\UE4SS.log`. Set it to `false` for a release, and keep `MOD_VERSION` in line with the release tag. Events that were sent but didn't play are always reported in the log, once for each event.
 
 ## Credits
 

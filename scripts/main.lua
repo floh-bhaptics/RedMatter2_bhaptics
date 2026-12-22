@@ -10,9 +10,9 @@
 local APP_ID  = "6b298483e496b30e885c749b"
 local API_KEY = "NWaZQOgKaPVtn7Xq93ET"
 
-local MOD_VERSION = "0.1.5"  -- keep in sync with the release tag (v0.1.5)
+local MOD_VERSION = "1.0.0"  -- keep in sync with the release tag (v1.0.0)
 local MOD_TAG     = "[RedMatter2_bhaptics] "
-local DEBUG       = true     -- true: log effects, sounds and state changes. Set to false for a release!
+local DEBUG       = false    -- true: log effects, sounds and state changes. Set to false for a release!
 
 -- ─── Tuning ───────────────────────────────────────────────────────────────────
 
@@ -282,7 +282,7 @@ local threat            -- { dx, dy, at }: last enemy projectile close to the pl
 local rumbles           -- list of running rumble effects
 local plugOutAt           -- since when the plug seems to be out
 local plug              -- hacking plug: "socket", "out" or "port"
-local tools, highlight, beams, recoiling, held, shot, glitchSince, glitchShown, damageShown, whiteShown, dying
+local tools, highlight, recoiling, held, shot, glitchSince, glitchShown, damageShown, whiteShown, dying
 local place, placeAt, fallSpeed, fallAt     -- place: of the head
 local handEffectAt = { L = NONE, R = NONE }
 local wasInGame = false     -- the last player was the one of the story
@@ -294,7 +294,7 @@ local function ResetState()
     threat = nil
     rumbles = nil
     plug, plugOutAt = nil, nil
-    tools, highlight, beams, recoiling, held, shot = {}, {}, {}, {}, {}, {}
+    tools, highlight, recoiling, held, shot = {}, {}, {}, {}, {}
     glitchSince, glitchShown, damageShown, whiteShown, dying = nil, nil, nil, nil, nil
     place, placeAt, fallSpeed, fallAt = nil, 0, 0, NONE
 end
@@ -303,6 +303,23 @@ ResetState()
 -- ─── bHaptics play helpers ────────────────────────────────────────────────────
 -- Event names are CamelCase here for readability; they are converted to lower case, as in
 -- the developer portal, before they go to the SDK. _L and _R are the player's real hands.
+
+-- The SDK accepts events that don't exist, so the first time that an event is sent, the
+-- mod looks if it really plays.
+local checks = {}           -- event name -> time it was sent, or true if it is done
+
+local function CheckEvents()
+    for eventName, at in pairs(checks) do
+        if at ~= true then
+            if bhaptics.is_playing_by_event_id(eventName) == true then
+                checks[eventName] = true
+            elseif NowMs() - at > 500 then
+                checks[eventName] = true
+                LogOnce("'" .. eventName .. "' was sent but didn't play. Is it in the developer portal, with this exact name?")
+            end
+        end
+    end
+end
 
 -- Always plays, even if the same event is still running
 local function Effect(eventName, intensity, angleX)
@@ -316,6 +333,7 @@ local function Effect(eventName, intensity, angleX)
     if type(reqId) == "number" and reqId < 0 then
         LogOnce("Could not play '" .. eventName:lower() .. "' - does the event exist in the developer portal?")
     end
+    checks[eventName:lower()] = checks[eventName:lower()] or NowMs()
 end
 
 local function IsRunning(eventName)
@@ -355,12 +373,7 @@ local function Loop(eventName, wanted, intensity)
             loop = { on = now, at = now }
             loops[eventName] = loop
             Effect(eventName, intensity)
-        elseif IsRunning(eventName) then
-            loop.seen = true
-        elseif now - loop.at > 100 and not LOG_ONLY then
-            if not loop.seen then
-                LogOnce("'" .. eventName:lower() .. "' was sent but isn't playing. Is it in the developer portal, with this exact name?")
-            end
+        elseif now - loop.at > 100 and not IsRunning(eventName) and not LOG_ONLY then
             -- Not through Effect(): one line in the log per loop is enough
             loop.at = now
             bhaptics.play_param(eventName:lower(), 0, intensity or 1.0, 1.0, 0.0, 0.0)
@@ -501,14 +514,6 @@ local function HandTick(hand, isGun)
             Effect("ForceLock_" .. side)
         end
         highlight[side] = on
-    end
-    local beam = Prop(hand.actor, "ForcePowerMesh")
-    if beam ~= nil then
-        local on = IsShown(beam)
-        -- The beam is there as long as the claws pull. Only counts if it was off before
-        if not on then beams[side] = "off"
-        elseif beams[side] == "off" then beams[side] = "on" end
-        Loop("ForcePull_" .. side, beams[side] == "on")
     end
 end
 
@@ -1186,6 +1191,7 @@ end
 local function Tick()
     local start = NowMs()
     if connectAt ~= nil and start >= connectAt then Connect() end
+    if not LOG_ONLY then CheckEvents() end
     if greetAt ~= nil and start >= greetAt then
         greetAt = nil
         Effect("HeartBeat")
