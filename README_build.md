@@ -17,17 +17,23 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `flareshoot_l/r` | Light pill shot | 200 ms | |
 | `forcelock_l/r` | The claws found something to pull | 100 - 150 ms | |
 | `forcepull_l/r` | **Repeats** while pulling from a distance | 500 ms | |
-| `controllerhaptic_l/r` | The game rumbles the controller, or the hand does something that makes a sound (grabbing, buttons, levers, plugs, bumping into things) | 50 - 100 ms | 0.1 - 1.0 |
+| `hackpull_l/r` | Hacking plug pulled out | 200 ms | |
+| `hackconnect_l/r` | Hacking plug connected to a terminal | 200 ms | |
+| `hacking_l/r` | **Repeats** while hacking | 300 - 500 ms | |
+| `hackretract_l/r` | Cable pulls the plug back | 300 - 500 ms | |
+| `controllerhaptic_l/r` | A notification on the screen, or the hand does something that makes a sound (grabbing, buttons, levers, plugs, bumping into things) | 50 - 100 ms | 0.1 - 1.0 |
 | `jetstart` | Jump or start of the jetpack | 200 - 300 ms | |
 | `jetboost` | **Repeats** while the jetpack boosts | 1000 ms | |
 | `jetbrake` | **Repeats** while braking or gliding, weaker than the boost | 1000 ms | |
 | `land` | Landing | 200 - 300 ms | 0.4 - 1.0 by speed |
 | `explosion` | Explosion or enemy blowing up within 25 m, crash in the intro | 500 ms | 1.0 - 0.3 by distance, angle |
 | `hallucination` | Jumping into or out of a hallucination | 1000 - 2000 ms | |
+| `rumble` | The building shakes near the end | 1000 - 2000 ms | |
 | `glitch` | **Repeats** while the picture glitches | 300 - 500 ms | |
-| `apparition` | The shadow cosmonaut appears or moves | any | |
+| `apparition` | The shadow cosmonaut appears (inside the ball) or moves | any | |
 | `oneiricdoor` | A door opens inside a hallucination | any | |
-| `visiongun` | The gun forms in the vault hallucination | any | |
+| `bubbles` | Little bubbles slowly form the ball, about 15 s before the cosmonaut | 2000 ms or more | |
+| `visiongun` | The gun forms in the vision in the vault | any | |
 | `teleport` | Teleporter in the quantum lab | any | |
 | `portal` | Last step of the story, into the white | 2000 ms or more | |
 
@@ -38,11 +44,13 @@ Repeating patterns start again when they are over and are stopped at the end, so
 The mod has no hooks. Nearly everything in this game is C++ code that calls itself directly, so hooks would not notice it. The mod reads the game's objects about 40 to 60 times per second instead.
 
 - **Sounds:** the game creates an `AudioComponent` for most of its sounds. The mod looks for new ones in the world settings, the player and both controllers. The name of the sound says what happened (`Jetpack_loop`, `reading_ray_loop`, `oniric_teleport`, ...). The hand is the controller that owns the sound, or the one within 45 cm of it.
-- **Tools:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animation for the scanner hand. For the gun hand, whether gun and claws are visible and `Retracted` of the gun animation.
+- **Tools:** `ScreenOn`, `LanternOn` and `TweezersOn` of the controller animation for the scanner hand. For the gun hand, `Retracted` of the gun animation. Don't use the visibility of the claws, they flicker while shooting.
 - **Shots:** `Recoiling` of the gun animation, the sound, or a `GunProjectileBP_C` that starts to move close to the gun, whichever comes first.
 - **Grabbing:** `GrabbedComponent` of the physics handles of both controllers.
 - **Lock-on:** the `ForceHighlight` light of the controllers.
-- **Rumble:** the running rumble effects in the player controller.
+- **Rumble:** the list of active force feedback effects in the player controller. It has no information about the hand, and most rumble of the game isn't in it.
+- **Hacking:** `GetConnectedLinkage()` of the plug tells if it is connected to a `HackPortLinkageCmp`, and its distance to `HackingToolSocket` if it was pulled out. While connected, rumble pulses mean that it is hacking. If there never are any, the effect plays for 3 seconds after connecting.
+- **Building shaking:** the sounds `Explosion_end_1` to `3`.
 - **Health:** only `MaxLife` has a name. The current health is searched among the unnamed values of the same object: the one that starts at the maximum and drops when hit. The log says where it was found.
 - **Direction of hits:** the last enemy projectile within 3 m of the head.
 - **Light pills:** a new `FlareBP_C` in the level's list of actors.
